@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { CrawlReport, ExtractedPage, ProjectConfig } from '../../core/types.js';
 import { resolveSecret } from '../../core/secrets.js';
 import { extractPageFromHtml } from './html-extractor.js';
+import { SYNTHETIC_SITES } from '../synthetic-fixtures.js';
 
 export interface CrawlContext {
   config: ProjectConfig;
@@ -297,6 +298,53 @@ export class PlaywrightAdapter implements CrawlAdapter {
   }
 }
 
+export class SyntheticCrawlAdapter implements CrawlAdapter {
+  name: 'synthetic' = 'synthetic';
+
+  async crawl(ctx: CrawlContext): Promise<CrawlReport> {
+    const { config, alreadyCrawledUrls = [], onPageCrawled } = ctx;
+    const startedAt = new Date().toISOString();
+    const siteId = config.source.syntheticSiteId ?? 'apex-roasters';
+    const fixture = SYNTHETIC_SITES[siteId];
+    if (!fixture) throw new Error(`Unknown synthetic site fixture: ${siteId}`);
+    const already = new Set(alreadyCrawledUrls);
+    const pages: ExtractedPage[] = [];
+
+    for (const p of fixture.pages) {
+      if (pages.length >= config.crawl.maxPages) break;
+      const fullUrl = `${fixture.baseUrl}${p.path}`;
+      if (already.has(fullUrl)) continue;
+      const depth = p.path === '/' ? 0 : p.path.split('/').filter(Boolean).length;
+      const page = extractPageFromHtml({
+        url: fullUrl,
+        baseUrl: `${fixture.baseUrl}/`,
+        html: p.html,
+        statusCode: 200,
+        depth,
+        rules: config.extraction?.rules,
+        fieldMappings: config.extraction?.fieldMappings,
+      });
+      pages.push(page);
+      onPageCrawled?.(page, Math.max(0, fixture.pages.length - pages.length));
+    }
+
+    return {
+      projectId: config.id,
+      sourceUrl: config.source.url,
+      adapter: this.name,
+      startedAt,
+      completedAt: new Date().toISOString(),
+      pagesDiscovered: fixture.pages.length,
+      pagesCrawled: pages.length,
+      pagesFailed: 0,
+      duplicatesSkipped: 0,
+      assetsDiscovered: pages.reduce((s, p) => s + p.assets.length, 0),
+      errors: [],
+      pages,
+    };
+  }
+}
+
 export function createCrawlAdapter(adapter: ProjectConfig['crawl']['adapter']): CrawlAdapter {
   switch (adapter) {
     case 'http':
@@ -307,6 +355,8 @@ export function createCrawlAdapter(adapter: ProjectConfig['crawl']['adapter']): 
       return new FirecrawlAdapter();
     case 'playwright':
       return new PlaywrightAdapter();
+    case 'synthetic':
+      return new SyntheticCrawlAdapter();
     default:
       throw new Error(`Unsupported crawl adapter: ${String(adapter)}`);
   }

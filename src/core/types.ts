@@ -1,15 +1,33 @@
-export type SourceType = 'website' | 'spa' | 'admin-dashboard' | 'static-directory';
-export type AdapterType = 'http' | 'firecrawl' | 'playwright' | 'filesystem';
+export type SourceType =
+  | 'website'
+  | 'spa'
+  | 'admin-dashboard'
+  | 'static-directory'
+  | 'wordpress'
+  | 'shopify'
+  | 'synthetic';
+
+export type AdapterType = 'http' | 'firecrawl' | 'playwright' | 'filesystem' | 'synthetic';
 export type JobStatus = 'pending' | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
 export type JobStage =
   | 'audit'
   | 'inspect'
   | 'crawl'
+  | 'extract'
   | 'export'
   | 'rebrand'
   | 'build'
   | 'compare'
   | 'test';
+
+export type MilestoneStatus =
+  | 'pending'
+  | 'running'
+  | 'paused'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'blocked';
 
 export interface AuthConfig {
   mode: 'none' | 'bearer' | 'basic' | 'cookie-jar' | 'chrome-profile' | 'playwright-storage';
@@ -27,6 +45,10 @@ export interface CrawlConfig {
   excludePatterns?: string[];
   followSitemap?: boolean;
   downloadAssets?: boolean;
+  extractDocuments?: boolean;
+  assetTypes?: Array<'image' | 'icon' | 'logo' | 'font' | 'document' | 'stylesheet' | 'script'>;
+  contentTypes?: string[];
+  dataEntities?: string[];
   rateLimitMs?: number;
   timeoutMs?: number;
   userAgent?: string;
@@ -62,12 +84,21 @@ export interface RebrandingConfig {
     secondaryColor?: string;
     accentColor?: string;
     fontFamily?: string;
+    headingFont?: string;
   };
   logo?: {
     strategy: 'placeholder' | 'replace' | 'cms-slot';
     placeholderText?: string;
     replacementPath?: string;
+    faviconStrategy?: 'placeholder' | 'replace' | 'remove';
     removeOldLogoPatterns?: string[];
+  };
+  seo?: {
+    updateCanonicalUrls?: boolean;
+    rewriteInternalLinks?: boolean;
+    updateOpenGraph?: boolean;
+    titleSuffix?: string;
+    robotsPolicy?: string;
   };
   protectedTerms?: string[];
   protectedPaths?: string[];
@@ -85,16 +116,39 @@ export interface DestinationConfig {
   outputDir: string;
   exportDir?: string;
   archiveDir?: string;
+  targetUrl?: string;
+  platform?: 'cloudflare-workers' | 'cloudflare-pages' | 'nextjs' | 'static-html' | 'custom';
+  cms?: {
+    enabled: boolean;
+    type: 'custom-cms' | 'headless' | 'none';
+    adminUrl?: string;
+  };
+  database?: {
+    provider: 'cloudflare-d1' | 'sqlite' | 'postgres' | 'none';
+    databaseName?: string;
+    bindingName?: string;
+  };
   github?: {
+    organization?: string;
     repo: string;
     branch: string;
+    createPullRequest?: boolean;
   };
   deployment?: {
     provider: 'cloudflare-workers' | 'cloudflare-pages' | 'static' | 'custom';
     accountId?: string;
     workerName?: string;
-    environment?: string;
+    environment?: 'development' | 'staging' | 'production';
+    devUrl?: string;
+    browserRunnerUrl?: string;
   };
+}
+
+export interface ApprovalRulesConfig {
+  requireRebrandApproval?: boolean;
+  requireDeploymentApproval?: boolean;
+  requireZeroOldBrandRefs?: boolean;
+  requireQAPassBeforeDeploy?: boolean;
 }
 
 export interface QAConfig {
@@ -108,10 +162,14 @@ export interface ProjectConfig {
   id: string;
   name: string;
   description?: string;
+  profileId?: string;
   source: {
     url: string;
     type: SourceType;
+    platform?: string;
+    discoveryScope?: 'full-site' | 'marketing-only' | 'catalog-only' | 'admin-dashboard' | 'custom';
     localRoot?: string;
+    syntheticSiteId?: string;
     auth?: AuthConfig;
   };
   crawl: CrawlConfig;
@@ -121,7 +179,16 @@ export interface ProjectConfig {
   };
   rebranding: RebrandingConfig;
   destination: DestinationConfig;
+  approvals?: ApprovalRulesConfig;
   qa?: QAConfig;
+}
+
+export interface ProjectProfile {
+  id: string;
+  name: string;
+  description: string;
+  template: Partial<ProjectConfig>;
+  createdAt: string;
 }
 
 export interface ExtractedAsset {
@@ -207,6 +274,21 @@ export interface RebrandingReport {
   passedValidation: boolean;
 }
 
+export interface DestinationBuildArtifact {
+  projectId: string;
+  generatedAt: string;
+  brand: string;
+  domain: string;
+  pageCount: number;
+  files: Array<{
+    path: string;
+    title: string;
+    sizeBytes: number;
+    htmlPreview: string;
+  }>;
+  manifest: Record<string, unknown>;
+}
+
 export interface ComparisonReport {
   projectId: string;
   timestamp: string;
@@ -258,6 +340,7 @@ export interface MigrationJob {
   configPath?: string;
   stage: JobStage;
   status: JobStatus;
+  progress?: number;
   createdAt: string;
   updatedAt: string;
   startedAt?: string;
@@ -272,4 +355,34 @@ export interface MigrationJob {
   summary?: Record<string, unknown>;
   error?: string;
   logs: AuditLogEntry[];
+}
+
+export interface ProjectMilestone {
+  id: string;
+  order: number;
+  title: string;
+  stage: JobStage;
+  description: string;
+  deliverables: string[];
+  status: MilestoneStatus;
+  completionPercent: number;
+  dependencies: string[];
+  requiresApproval: boolean;
+  approvedBy?: string;
+  approvedAt?: string;
+  logs: string[];
+  errors: string[];
+  blockers: string[];
+  validationResults: Array<{ check: string; passed: boolean; details: string }>;
+  evidence?: Record<string, unknown>;
+  updatedAt: string;
+}
+
+export interface StudioAuditEvent {
+  id: string;
+  projectId?: string;
+  actor: string;
+  action: string;
+  details?: Record<string, unknown>;
+  createdAt: string;
 }

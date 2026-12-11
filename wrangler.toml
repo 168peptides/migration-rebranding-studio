@@ -1,12 +1,18 @@
 name = "migration-rebranding-studio-dev"
 main = "src/worker/index.ts"
 compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
 
 [vars]
 ENVIRONMENT = "development"
 STUDIO_NAME = "Migration & Rebranding Studio"
 
-# Secrets (set via `wrangler secret put` — NEVER commit):
+[[d1_databases]]
+binding = "STUDIO_DB"
+database_name = "migration-rebranding-studio-db"
+database_id = "d7007347-4241-425d-a72e-0bafffc12aa9"
+
+# Runtime secrets (set via `wrangler secret put`, NEVER committed):
 # STUDIO_ADMIN_USER
 # STUDIO_ADMIN_PASSWORD
 # STUDIO_SESSION_SECRET
