@@ -29,6 +29,9 @@ export interface StudioStore {
 
   appendAudit(event: StudioAuditEvent): Promise<void>;
   listAudit(projectId?: string, limit?: number): Promise<StudioAuditEvent[]>;
+
+  revokeSession(jti: string, expiresAt: number): Promise<void>;
+  isSessionRevoked(jti: string): Promise<boolean>;
 }
 
 /**
@@ -41,6 +44,7 @@ export class MemoryStudioStore implements StudioStore {
   private jobs = new Map<string, MigrationJob>();
   private artifacts = new Map<string, unknown>();
   private audits: StudioAuditEvent[] = [];
+  private revokedSessions = new Map<string, number>();
 
   async listProjects(): Promise<ProjectConfig[]> {
     return Array.from(this.projects.values());
@@ -101,6 +105,12 @@ export class MemoryStudioStore implements StudioStore {
   async listAudit(projectId?: string, limit = 100): Promise<StudioAuditEvent[]> {
     const list = projectId ? this.audits.filter((a) => a.projectId === projectId) : this.audits;
     return list.slice(0, limit);
+  }
+  async revokeSession(jti: string, expiresAt: number): Promise<void> {
+    this.revokedSessions.set(jti, expiresAt);
+  }
+  async isSessionRevoked(jti: string): Promise<boolean> {
+    return this.revokedSessions.has(jti);
   }
 }
 
@@ -314,5 +324,24 @@ export class D1StudioStore implements StudioStore {
       details: r.details_json ? (JSON.parse(r.details_json) as Record<string, unknown>) : undefined,
       createdAt: r.created_at,
     }));
+  }
+
+  async revokeSession(jti: string, expiresAt: number): Promise<void> {
+    await this.db
+      .prepare(
+        `INSERT INTO revoked_sessions (jti, expires_at, revoked_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(jti) DO NOTHING`,
+      )
+      .bind(jti, expiresAt, new Date().toISOString())
+      .run();
+  }
+
+  async isSessionRevoked(jti: string): Promise<boolean> {
+    const row = await this.db
+      .prepare('SELECT jti FROM revoked_sessions WHERE jti = ?')
+      .bind(jti)
+      .first<{ jti: string }>();
+    return Boolean(row);
   }
 }

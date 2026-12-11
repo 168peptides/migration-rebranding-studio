@@ -35,11 +35,30 @@ export interface StudioRuntimeConfig {
   adminUser: string;
   adminPassword: string;
   sessionSecret: string;
+  runnerUrl?: string;
+  runnerSharedSecret?: string;
   store: StudioStore;
   renderHtml: () => string;
 }
 
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function isAuthConfigured(cfg: StudioRuntimeConfig): boolean {
+  return (
+    typeof cfg.adminUser === 'string' &&
+    cfg.adminUser.trim().length > 0 &&
+    typeof cfg.adminPassword === 'string' &&
+    cfg.adminPassword.trim().length > 0 &&
+    typeof cfg.sessionSecret === 'string' &&
+    cfg.sessionSecret.trim().length >= 16
+  );
+}
 
 function checkLoginRateLimit(ip: string): boolean {
   const now = Date.now();
@@ -52,16 +71,22 @@ function checkLoginRateLimit(ip: string): boolean {
   return entry.count <= 20;
 }
 
-function signToken(username: string, secret: string): string {
+interface SessionPayload {
+  u: string;
+  jti: string;
+  exp: number;
+}
+
+function signToken(username: string, secret: string, ttlMs = 12 * 3600 * 1000): string {
   const payload = Buffer.from(
-    JSON.stringify({ u: username, exp: Date.now() + 12 * 3600 * 1000 }),
+    JSON.stringify({ u: username, jti: crypto.randomUUID(), exp: Date.now() + ttlMs } satisfies SessionPayload),
   ).toString('base64url');
   const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifyToken(cookieHeader: string | null, secret: string): string | null {
-  if (!cookieHeader) return null;
+function parseVerifiedToken(cookieHeader: string | null, secret: string): SessionPayload | null {
+  if (!cookieHeader || !secret || secret.length < 16) return null;
   const match = cookieHeader.match(/studio_session=([^;]+)/);
   if (!match) return null;
   const [payload, sig] = match[1].split('.');
@@ -71,15 +96,24 @@ function verifyToken(cookieHeader: string | null, secret: string): string | null
   const b = Buffer.from(expected);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      u: string;
-      exp: number;
-    };
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as SessionPayload;
+    if (!parsed.u || !parsed.jti || typeof parsed.exp !== 'number') return null;
     if (Date.now() > parsed.exp) return null;
-    return parsed.u;
+    return parsed;
   } catch {
     return null;
   }
+}
+
+async function verifyActiveSession(
+  cookieHeader: string | null,
+  cfg: StudioRuntimeConfig,
+): Promise<SessionPayload | null> {
+  if (!isAuthConfigured(cfg)) return null;
+  const parsed = parseVerifiedToken(cookieHeader, cfg.sessionSecret);
+  if (!parsed) return null;
+  if (await cfg.store.isSessionRevoked(parsed.jti)) return null;
+  return parsed;
 }
 
 function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -460,23 +494,35 @@ export async function handleStudioRequest(
 
   // Auth endpoints
   if (pathname === '/api/auth/login' && method === 'POST') {
+    // Fail closed if server credentials or session secret are missing/weak
+    if (!isAuthConfigured(cfg)) {
+      return jsonResponse({ error: 'Authentication service is not configured.' }, 503);
+    }
     const ip = request.headers.get('cf-connecting-ip') ?? request.headers.get('x-forwarded-for') ?? 'local';
     if (!checkLoginRateLimit(ip)) {
       return jsonResponse({ error: 'Too many login attempts. Please wait 1 minute.' }, 429);
     }
     const body = await parseBody<{ username?: string; password?: string }>(request);
-    if (body.username === cfg.adminUser && body.password === cfg.adminPassword) {
-      const token = signToken(body.username, cfg.sessionSecret);
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!username || !password || !password.trim()) {
+      return jsonResponse({ error: 'Username and non-empty password are required.' }, 401);
+    }
+    if (
+      timingSafeEqualStr(username, cfg.adminUser.trim()) &&
+      timingSafeEqualStr(password, cfg.adminPassword)
+    ) {
+      const token = signToken(username, cfg.sessionSecret);
       const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
       await store.appendAudit({
         id: makeId('aud'),
-        actor: body.username,
+        actor: username,
         action: 'auth.login',
         details: { runtime: cfg.runtime },
         createdAt: new Date().toISOString(),
       });
       return jsonResponse(
-        { ok: true, user: body.username },
+        { ok: true, user: username },
         200,
         {
           'Set-Cookie': `studio_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secureFlag}`,
@@ -487,24 +533,97 @@ export async function handleStudioRequest(
   }
 
   if (pathname === '/api/auth/logout' && method === 'POST') {
+    const active = await verifyActiveSession(request.headers.get('cookie'), cfg);
+    if (active) {
+      await store.revokeSession(active.jti, active.exp);
+      await store.appendAudit({
+        id: makeId('aud'),
+        actor: active.u,
+        action: 'auth.logout',
+        details: { sessionRevoked: true },
+        createdAt: new Date().toISOString(),
+      });
+    }
+    const secureFlag = url.protocol === 'https:' ? '; Secure' : '';
     return jsonResponse(
       { ok: true },
       200,
-      { 'Set-Cookie': 'studio_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' },
+      { 'Set-Cookie': `studio_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureFlag}` },
     );
   }
 
   if (pathname === '/api/auth/me' && method === 'GET') {
-    const user = verifyToken(request.headers.get('cookie'), cfg.sessionSecret);
-    return jsonResponse({ authenticated: Boolean(user), user });
+    if (!isAuthConfigured(cfg)) {
+      return jsonResponse({ authenticated: false, user: null, configured: false }, 503);
+    }
+    const active = await verifyActiveSession(request.headers.get('cookie'), cfg);
+    return jsonResponse({ authenticated: Boolean(active), user: active?.u ?? null });
   }
 
-  // Everything under /api/* requires authentication
+  // Dedicated Node.js Browser Runner Callback (authenticated by RUNNER_SHARED_SECRET, not session cookie)
+  if (pathname === '/api/runner/callback' && method === 'POST') {
+    const shared = cfg.runnerSharedSecret?.trim() ?? '';
+    if (shared.length < 16) {
+      return jsonResponse({ error: 'Runner callback authentication not configured.' }, 503);
+    }
+    const authHeader = request.headers.get('authorization') ?? '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token || !timingSafeEqualStr(token, shared)) {
+      return jsonResponse({ error: 'Unauthorized runner callback.' }, 401);
+    }
+    const body = await parseBody<{
+      jobId?: string;
+      projectId?: string;
+      status?: 'completed' | 'failed';
+      error?: string;
+      report?: CrawlReport;
+    }>(request);
+    if (!body.jobId || !body.projectId) {
+      return jsonResponse({ error: 'Missing jobId or projectId.' }, 400);
+    }
+    const job = await store.getJob(body.jobId);
+    if (!job) return jsonResponse({ error: 'Job not found.' }, 404);
+    const now = new Date().toISOString();
+    job.status = body.status === 'completed' ? 'completed' : 'failed';
+    job.progress = job.status === 'completed' ? 100 : job.progress ?? 0;
+    job.completedAt = now;
+    if (body.error) job.error = body.error;
+    if (body.report) {
+      await store.saveArtifact(body.projectId, 'crawl_report', body.report);
+      job.summary = {
+        pagesCrawled: body.report.pagesCrawled,
+        assetsDiscovered: body.report.assetsDiscovered,
+        via: 'external-node-runner',
+      };
+    }
+    job.logs.push({
+      timestamp: now,
+      level: job.status === 'completed' ? 'info' : 'error',
+      stage: job.stage,
+      message: `Runner callback received: ${job.status}`,
+    });
+    await store.saveJob(redactObject(job));
+    await store.appendAudit({
+      id: makeId('aud'),
+      projectId: body.projectId,
+      actor: 'browser-runner',
+      action: 'runner.callback',
+      details: { jobId: body.jobId, status: job.status },
+      createdAt: now,
+    });
+    return jsonResponse({ ok: true, jobId: job.id, status: job.status });
+  }
+
+  // Everything under /api/* requires valid admin authentication (fail closed if unconfigured)
   if (pathname.startsWith('/api/')) {
-    const user = verifyToken(request.headers.get('cookie'), cfg.sessionSecret);
-    if (!user) {
+    if (!isAuthConfigured(cfg)) {
+      return jsonResponse({ error: 'Authentication service is not configured.' }, 503);
+    }
+    const session = await verifyActiveSession(request.headers.get('cookie'), cfg);
+    if (!session) {
       return jsonResponse({ error: 'Authentication required.' }, 401);
     }
+    const user = session.u;
 
     try {
       // 1. Dashboard Overview
@@ -826,6 +945,97 @@ export async function handleStudioRequest(
         const body = await parseBody<Record<string, unknown>>(request);
         const res = await executeStage(store, project, stage, user, body);
         return jsonResponse(res);
+      }
+
+      // 5b. Dedicated Node.js Browser Runner Dispatch (Worker -> Runner)
+      const runnerDispatchMatch = pathname.match(/^\/api\/projects\/([a-z0-9-]+)\/runner\/dispatch$/);
+      if (runnerDispatchMatch && method === 'POST') {
+        const projectId = runnerDispatchMatch[1];
+        const project = await store.getProject(projectId);
+        if (!project) return jsonResponse({ error: 'Project not found' }, 404);
+        const body = await parseBody<{ runnerUrl?: string; callbackUrl?: string }>(request);
+        const runnerUrl = (body.runnerUrl || project.destination.deployment?.browserRunnerUrl || cfg.runnerUrl || '').trim();
+        const shared = cfg.runnerSharedSecret?.trim() ?? '';
+        if (!runnerUrl) {
+          return jsonResponse({ error: 'No dedicated Node.js runner URL configured.' }, 400);
+        }
+        if (shared.length < 16) {
+          return jsonResponse({ error: 'RUNNER_SHARED_SECRET is not configured (>= 16 chars required).' }, 503);
+        }
+
+        const now = new Date().toISOString();
+        const job: MigrationJob = {
+          id: makeId('job'),
+          projectId,
+          stage: 'crawl',
+          status: 'running',
+          progress: 15,
+          createdAt: now,
+          updatedAt: now,
+          startedAt: now,
+          attempt: 1,
+          maxAttempts: 3,
+          logs: [{ timestamp: now, level: 'info', stage: 'crawl', message: `Dispatching job to Node.js runner: ${runnerUrl}` }],
+        };
+        await store.saveJob(redactObject(job));
+
+        try {
+          const runnerRes = await fetch(`${runnerUrl.replace(/\/+$/, '')}/runner/execute`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${shared}`,
+            },
+            body: JSON.stringify({ jobId: job.id, project, callbackUrl: body.callbackUrl }),
+            signal: AbortSignal.timeout(15_000),
+          });
+          const runnerData = (await runnerRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            error?: string;
+            report?: CrawlReport;
+          };
+          if (!runnerRes.ok || !runnerData.ok) {
+            throw new Error(runnerData.error || `Runner responded with HTTP ${runnerRes.status}`);
+          }
+          if (runnerData.report) {
+            await store.saveArtifact(projectId, 'crawl_report', runnerData.report);
+          }
+          job.status = 'completed';
+          job.progress = 100;
+          job.completedAt = new Date().toISOString();
+          job.summary = {
+            pagesCrawled: runnerData.report?.pagesCrawled ?? 0,
+            assetsDiscovered: runnerData.report?.assetsDiscovered ?? 0,
+            via: 'external-node-runner',
+          };
+          job.logs.push({ timestamp: job.completedAt, level: 'info', stage: 'crawl', message: 'Runner completed job and persisted crawl_report.' });
+          await store.saveJob(redactObject(job));
+          await store.appendAudit({
+            id: makeId('aud'),
+            projectId,
+            actor: user,
+            action: 'runner.dispatch.completed',
+            details: { jobId: job.id, runnerUrl },
+            createdAt: job.completedAt,
+          });
+          return jsonResponse({ ok: true, job, report: runnerData.report });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          job.status = 'failed';
+          job.error = `Runner unavailable or failed: ${msg}`;
+          job.completedAt = new Date().toISOString();
+          job.logs.push({ timestamp: job.completedAt, level: 'error', stage: 'crawl', message: job.error });
+          await store.saveJob(redactObject(job));
+          await store.appendAudit({
+            id: makeId('aud'),
+            projectId,
+            actor: user,
+            action: 'runner.dispatch.failed',
+            details: { jobId: job.id, error: msg },
+            createdAt: job.completedAt,
+          });
+          return jsonResponse({ error: job.error, job }, 502);
+        }
       }
 
       // 6. Artifacts & Exports

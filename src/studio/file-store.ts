@@ -130,4 +130,17 @@ export class FileStudioStore implements StudioStore {
     const filtered = projectId ? existing.filter((e) => e.projectId === projectId) : existing;
     return filtered.slice(0, limit);
   }
+
+  async revokeSession(jti: string, expiresAt: number): Promise<void> {
+    const file = path.join(this.root, 'audit', 'revoked-sessions.json');
+    const existing = this.readJson<Record<string, number>>(file) ?? {};
+    existing[jti] = expiresAt;
+    this.writeJson(file, existing);
+  }
+
+  async isSessionRevoked(jti: string): Promise<boolean> {
+    const file = path.join(this.root, 'audit', 'revoked-sessions.json');
+    const existing = this.readJson<Record<string, number>>(file) ?? {};
+    return jti in existing;
+  }
 }
