@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Migration &amp; Rebranding Studio</title>
+  <style>
+    :root { --bg: #0f172a; --panel: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --err: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); background: var(--panel); }
+    header h1 { margin: 0; font-size: 1.15rem; }
+    main { max-width: 1200px; margin: 1.5rem auto; padding: 0 1.5rem; display: grid; gap: 1.5rem; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 1.25rem; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.25rem; }
+    input, select { width: 100%; padding: 0.55rem 0.7rem; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); margin-bottom: 0.75rem; }
+    button { background: var(--accent); color: #0f172a; font-weight: 600; border: none; padding: 0.55rem 1rem; border-radius: 6px; cursor: pointer; }
+    button.secondary { background: transparent; color: var(--text); border: 1px solid var(--border); }
+    .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+    pre { background: #020617; border: 1px solid var(--border); padding: 1rem; border-radius: 8px; overflow-x: auto; font-size: 0.82rem; max-height: 360px; }
+    .hidden { display: none; }
+    .badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.75rem; background: #334155; }
+    .badge.ok { background: #14532d; color: #86efac; }
+    .badge.err { background: #7f1d1d; color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Migration &amp; Rebranding Studio</h1>
+    <div id="userBar" class="hidden">
+      <span id="userLabel" class="badge"></span>
+      <button class="secondary" onclick="logout()">Sign Out</button>
+    </div>
+  </header>
+
+  <main>
+    <section id="loginView" class="card" style="max-width: 420px; margin: 3rem auto; width: 100%;">
+      <h2>Sign In</h2>
+      <p style="color: var(--muted); font-size: 0.9rem;">Private control panel for reusable website migrations and rebranding.</p>
+      <label>Username</label>
+      <input id="loginUser" value="admin" />
+      <label>Password</label>
+      <input id="loginPass" type="password" />
+      <button onclick="login()">Sign In</button>
+      <p id="loginErr" style="color: var(--err); font-size: 0.85rem;"></p>
+    </section>
+
+    <section id="appView" class="hidden">
+      <div class="grid-2">
+        <div class="card">
+          <h2>New Migration Project Wizard</h2>
+          <label>Project ID (slug)</label>
+          <input id="pId" placeholder="e.g. acme-rebrand" />
+          <label>Project Name</label>
+          <input id="pName" placeholder="e.g. Acme Corp Rebrand" />
+          <label>Source URL</label>
+          <input id="pSource" placeholder="https://old-site.example/" />
+          <label>Crawl Adapter</label>
+          <select id="pAdapter">
+            <option value="http">HTTP + Sitemap</option>
+            <option value="firecrawl">Firecrawl API</option>
+            <option value="playwright">Playwright Runner (Authenticated/SPA)</option>
+            <option value="filesystem">Local Filesystem</option>
+          </select>
+          <div class="grid-2">
+            <div><label>Old Brand</label><input id="pOldBrand" placeholder="Old Brand" /></div>
+            <div><label>New Brand</label><input id="pNewBrand" placeholder="New Brand" /></div>
+          </div>
+          <div class="grid-2">
+            <div><label>Old Domain</label><input id="pOldDomain" placeholder="old-site.example" /></div>
+            <div><label>New Domain</label><input id="pNewDomain" placeholder="new-site.example" /></div>
+          </div>
+          <button onclick="createProject()">Create Project</button>
+        </div>
+
+        <div class="card">
+          <h2>Projects &amp; Pipeline Execution</h2>
+          <div id="projectsList" style="display: grid; gap: 0.75rem;"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Job Monitor &amp; Audit Output</h2>
+        <div class="actions" style="margin-bottom: 0.75rem;">
+          <button class="secondary" onclick="loadJobs()">Refresh Jobs</button>
+        </div>
+        <pre id="outputConsole">Ready.</pre>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    async function api(path, opts = {}) {
+      const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function checkAuth() {
+      const me = await api('/api/auth/me');
+      if (me.authenticated) {
+        document.getElementById('loginView').classList.add('hidden');
+        document.getElementById('appView').classList.remove('hidden');
+        document.getElementById('userBar').classList.remove('hidden');
+        document.getElementById('userLabel').textContent = me.user;
+        await loadProjects();
+        await loadJobs();
+      }
+    }
+
+    async function login() {
+      try {
+        document.getElementById('loginErr').textContent = '';
+        await api('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({
+            username: document.getElementById('loginUser').value,
+            password: document.getElementById('loginPass').value,
+          }),
+        });
+        await checkAuth();
+      } catch (e) {
+        document.getElementById('loginErr').textContent = e.message;
+      }
+    }
+
+    async function logout() {
+      await api('/api/auth/logout', { method: 'POST' });
+      location.reload();
+    }
+
+    async function createProject() {
+      const payload = {
+        id: document.getElementById('pId').value.trim(),
+        name: document.getElementById('pName').value.trim(),
+        sourceUrl: document.getElementById('pSource').value.trim(),
+        adapter: document.getElementById('pAdapter').value,
+        oldBrand: document.getElementById('pOldBrand').value.trim(),
+        newBrand: document.getElementById('pNewBrand').value.trim(),
+        oldDomain: document.getElementById('pOldDomain').value.trim(),
+        newDomain: document.getElementById('pNewDomain').value.trim(),
+      };
+      const res = await api('/api/projects', { method: 'POST', body: JSON.stringify(payload) });
+      document.getElementById('outputConsole').textContent = JSON.stringify(res, null, 2);
+      await loadProjects();
+    }
+
+    async function runStage(id, stage, extra = {}) {
+      document.getElementById('outputConsole').textContent = `Running ${stage} for ${id}...`;
+      try {
+        const res = await api(`/api/projects/${id}/run/${stage}`, { method: 'POST', body: JSON.stringify(extra) });
+        document.getElementById('outputConsole').textContent = JSON.stringify(res, null, 2);
+        await loadJobs();
+      } catch (e) {
+        document.getElementById('outputConsole').textContent = `Error: ${e.message}`;
+      }
+    }
+
+    async function loadProjects() {
+      const { projects } = await api('/api/projects');
+      const el = document.getElementById('projectsList');
+      if (!projects.length) {
+        el.innerHTML = '<p style="color: var(--muted);">No projects yet. Create one using the wizard.</p>';
+        return;
+      }
+      el.innerHTML = projects.map(p => `
+        <div style="border: 1px solid var(--border); border-radius: 8px; padding: 0.75rem;">
+          <strong>${p.name}</strong> <span class="badge">${p.id}</span>
+          <div style="font-size: 0.8rem; color: var(--muted); margin: 0.25rem 0;">${p.source.url} (${p.crawl.adapter})</div>
+          <div class="actions">
+            <button class="secondary" onclick="runStage('${p.id}','audit')">Audit</button>
+            <button class="secondary" onclick="runStage('${p.id}','inspect')">Inspect</button>
+            <button onclick="runStage('${p.id}','crawl')">Crawl</button>
+            <button class="secondary" onclick="runStage('${p.id}','rebrand',{dryRun:true})">Preview Rebrand</button>
+            <button onclick="runStage('${p.id}','rebrand',{dryRun:false})">Rebrand</button>
+            <button class="secondary" onclick="runStage('${p.id}','build')">Build</button>
+            <button class="secondary" onclick="runStage('${p.id}','compare')">Compare</button>
+            <button onclick="runStage('${p.id}','test')">QA</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function loadJobs() {
+      const { jobs } = await api('/api/jobs');
+      if (jobs.length) {
+        document.getElementById('outputConsole').textContent = JSON.stringify(jobs.slice(0, 10), null, 2);
+      }
+    }
+
+    checkAuth();
+  </script>
+</body>
+</html>

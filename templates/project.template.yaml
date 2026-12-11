@@ -1,0 +1,41 @@
+id: example-project
+name: Example Migration & Rebranding Project
+description: Reusable project configuration template for Migration & Rebranding Studio
+source:
+  url: https://source-site.example/
+  type: website
+  auth:
+    mode: none
+crawl:
+  adapter: http
+  maxPages: 100
+  maxDepth: 3
+  followSitemap: true
+  downloadAssets: true
+  rateLimitMs: 150
+  timeoutMs: 15000
+rebranding:
+  enabled: true
+  dryRun: false
+  oldBrand: Old Brand
+  newBrand: New Brand
+  oldDomain: source-site.example
+  newDomain: target-site.example
+  theme:
+    primaryColor: "#0f172a"
+    accentColor: "#38bdf8"
+  logo:
+    strategy: cms-slot
+    placeholderText: New Brand
+    removeOldLogoPatterns:
+      - logo
+  protectedTerms: []
+  protectedUrls: []
+destination:
+  outputDir: ./output
+  exportDir: ./exports
+  archiveDir: ./archive
+qa:
+  requireZeroOldBrandRefs: true
+  requireZeroBrokenInternalLinks: true
+  minPageCoveragePercent: 95

@@ -1,0 +1,41 @@
+{
+  "name": "migration-rebranding-studio",
+  "version": "1.0.0",
+  "description": "Reusable website migration, extraction, rebranding, comparison, QA, and control-panel platform",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "migration-studio": "dist/cli/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "studio:dev": "tsx src/server/api.ts",
+    "migration:new": "tsx src/cli/index.ts new",
+    "migration:audit": "tsx src/cli/index.ts audit",
+    "migration:inspect": "tsx src/cli/index.ts inspect",
+    "migration:crawl": "tsx src/cli/index.ts crawl",
+    "migration:export": "tsx src/cli/index.ts export",
+    "migration:build": "tsx src/cli/index.ts build",
+    "migration:rebrand": "tsx src/cli/index.ts rebrand",
+    "migration:compare": "tsx src/cli/index.ts compare",
+    "migration:test": "tsx src/cli/index.ts test",
+    "migration:jobs": "tsx src/cli/index.ts jobs",
+    "worker:dev": "wrangler dev",
+    "worker:deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "@types/node": "^22.14.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.14.0"
+  }
+}

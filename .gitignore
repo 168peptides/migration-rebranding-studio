@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.wrangler/
+.env
+.env.*
+!.env.example
+.cursor/secrets/secrets.local.json
+.studio-data/
+projects/*/output/
+projects/*/exports/
+projects/*/archive/
+synthetic/*/output/
+*.log
+.DS_Store

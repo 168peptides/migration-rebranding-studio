@@ -1,0 +1,13 @@
+name = "migration-rebranding-studio-dev"
+main = "src/worker/index.ts"
+compatibility_date = "2025-04-01"
+
+[vars]
+ENVIRONMENT = "development"
+STUDIO_NAME = "Migration & Rebranding Studio"
+
+# Secrets (set via `wrangler secret put` — NEVER commit):
+# STUDIO_ADMIN_USER
+# STUDIO_ADMIN_PASSWORD
+# STUDIO_SESSION_SECRET
+# RUNNER_SHARED_SECRET
