@@ -121,6 +121,7 @@ function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string,
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       ...extraHeaders,
@@ -486,6 +487,7 @@ export async function handleStudioRequest(
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
         'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
       },
